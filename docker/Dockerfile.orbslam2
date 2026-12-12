@@ -1,0 +1,44 @@
+# ORB-SLAM2 (bundled copy in external/ORB_SLAM2) for the MOTSFusion camera poses.
+# Builds Pangolin v0.5 + the bundled ORB-SLAM2 (only the stereo_kitti example is in the repo) on Ubuntu 18.04 (OpenCV 3.2, Eigen 3.3), CPU only.
+# The stereo_kitti example is built with the viewer disabled (headless) and with the frame pacing
+# fixed (upstream sleeps 0.1034*frame_index s per frame, i.e. hours on long sequences; ORB-SLAM2's
+# own example waits one frame period, 0.1034 s here, minus the tracking time); the vocabulary and the
+# KITTI.yaml settings template that precompute.py expects (not in the repo) are added here.
+#
+# Build: docker build -t osrr/tobiasfshr__motsfusion:orbslam2 -f docker/Dockerfile.orbslam2 .
+# Run:   docker run --rm -v <data>:/data osrr/tobiasfshr__motsfusion:orbslam2 \
+#          python3 docker/orbslam_poses.py /data/KITTI_tracking/train/images /data/out/poses_orbslam 0002 0006
+FROM ubuntu:18.04
+
+ENV DEBIAN_FRONTEND=noninteractive
+RUN apt-get update && apt-get install -y --no-install-recommends \
+      build-essential cmake git ca-certificates wget \
+      libopencv-dev libeigen3-dev libglew-dev libgl1-mesa-dev libboost-dev \
+      python3 python3-numpy \
+ && rm -rf /var/lib/apt/lists/*
+
+RUN git clone https://github.com/stevenlovegrove/Pangolin.git /opt/Pangolin \
+ && cd /opt/Pangolin && git checkout v0.5 \
+ && sed -i '1i #include <limits>' include/pangolin/gl/colour.h \
+ && mkdir build && cd build && cmake .. -DBUILD_EXAMPLES=OFF -DBUILD_TESTS=OFF \
+ && make -j"$(nproc)" && make install && ldconfig
+
+COPY . /opt/MOTSFusion
+WORKDIR /opt/MOTSFusion/external/ORB_SLAM2
+RUN sed -i "s/ORB_SLAM2::System::STEREO,true)/ORB_SLAM2::System::STEREO,false)/" Examples/Stereo/stereo_kitti.cc \
+ && sed -i "s/T = 0.1034 + tframe;/T = 0.1034;/; s/T = tframe - 0.1034;/T = 0.1034;/" Examples/Stereo/stereo_kitti.cc \
+ && sed -i "/^add_executable(\(rgbd_tum\|stereo_euroc\|mono_tum\|mono_kitti\|mono_euroc\)/,+2d" CMakeLists.txt \
+ && rm -rf Examples/Stereo/stereo_kitti lib Thirdparty/DBoW2/build Thirdparty/DBoW2/lib Thirdparty/g2o/build Thirdparty/g2o/lib build \
+ && export CXXFLAGS="-include unistd.h" \
+ && for d in Thirdparty/DBoW2 Thirdparty/g2o .; do \
+      (mkdir -p $d/build && cd $d/build && cmake .. -DCMAKE_BUILD_TYPE=Release && make -j"$(nproc)") || exit 1; done \
+ && mkdir -p Vocabulary \
+ && wget -q -O Vocabulary/ORBvoc.txt.tar.gz https://github.com/raulmur/ORB_SLAM2/raw/master/Vocabulary/ORBvoc.txt.tar.gz \
+ && tar -xzf Vocabulary/ORBvoc.txt.tar.gz -C Vocabulary && rm Vocabulary/ORBvoc.txt.tar.gz \
+ && cp /opt/MOTSFusion/docker/KITTI.yaml Examples/Stereo/KITTI.yaml \
+ && ls -la Examples/Stereo/stereo_kitti
+
+WORKDIR /opt/MOTSFusion
+RUN useradd -m -u 1000 motsfusion
+USER motsfusion
+CMD ["python3", "docker/orbslam_poses.py", "--help"]
